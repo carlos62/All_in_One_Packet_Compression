@@ -1,0 +1,7 @@
+#!/usr/bin/bash
+
+interface=$1
+bufferlength="${2:-2300}"
+
+sudo ethtool -K $interface gro off lro off tso off gso off
+sudo tshark -i $interface -f "outbound" -s $bufferlength -x -o tcp.desegment_tcp_streams:false -l 2>/dev/null | awk ' /^[0-9a-f]{4}  / { s=substr($0,7,48); gsub(/ /,"",s); printf "%s", s }  /^$/ { print ""; fflush() }' | tr -d ' ' | ./aioc_test$3 

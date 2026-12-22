@@ -1,0 +1,189 @@
+Internet-Draft                                             H. C. Hofmann
+Category: Informational                                  Asslar, Germany
+Intended Status: Informational                             December 2026
+
+
+    TransferRapid (SPEEDY): Real-Time Adaptive Markov Compression
+                        draft-hofmann-transferrapid-01
+
+Abstract
+
+   This document specifies the TransferRapid (SPEEDY) data compression
+   algorithm, originally developed in the late 1980s for the Gepard
+   (Cheetah) computer architecture under OS/Science.  TransferRapid is an
+   8-bit transparent, byte-level adaptive Markov compressor with dual
+   context hash tables, a move-to-front short-code cache, and a two-mode
+   run-length extension (SuperPack).
+
+Status of This Memo
+
+   This document provides a normative technical specification of the
+   classic streaming algorithm and its exact bit-level wire format.
+
+1.  Terminology and Conventions
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "MAY", and "OPTIONAL" in this
+   document are to be interpreted as described in RFC 2119.
+
+   Bit numbering follows big-endian (network) bit order: bit 0 is the
+   most significant bit (0x80) of the first byte in a stream.
+
+2.  Encoder and Decoder State Machine
+
+   Both encoder and decoder MUST maintain an identical state structure
+   initialized to all-zero bytes prior to processing a stream (unless
+   pre-seeded with a shared dictionary state):
+
+    0                   1                   2                   3
+    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   |                         csave (4 bytes)                       |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   |       PackCount (16-bit)      |   Dummy (8)   | StartCode (8) |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   |       SuperPack (16-bit)      |                               |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+                               +
+
+   |                 zeichen[256][17] (4,352 bytes)                |
+   +                               +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   |                               |                               |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+                               +
+
+   |                cache[48894][2] (97,788 bytes)                 |
+   +                                                               +
+
+   |                                                               |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   o  csave: 4-byte sliding history window [H0, H1, H2, H3], where H3
+      (offset +3) is the most recently processed byte, H2 (offset +2)
+      is the second most recent, and H1 (offset +1) is the third most
+      recent.
+   o  PackCount: 16-bit unsigned counter for pending consecutive
+      primary-prediction matches.
+   o  Dummy: 8-bit escape symbol captured at the start of a repeat run.
+   o  SuperPack: Mode flag (0 = Version 0 / Standard, 1 = Version 1 /
+      SuperPack active).
+   o  zeichen[256][17]: Per-context circular buffer of 16 recent literal
+      bytes.  Byte 0 is the write pointer (0..15); bytes 1..16 hold the
+      16 symbols.
+   o  cache[48894][2]: Primary hash table of 48,894 entries (prime-
+      derived modulus 48894 = 2 * 3 * 8149).  Each entry holds a Master
+      byte (offset +0) and a Slave byte (offset +1).
+
+3.  Context Addressing and Prediction Calculation
+
+3.1.  Context Index Computation (SetUpPosition)
+
+   Given history bytes H1 = csave[1], H2 = csave[2], H3 = csave[3]:
+
+      idx2 = ((H3 ^ 0x60) + 181 * (H2 ^ 0x60)) mod 48894
+      idx3 = ((H3 ^ 0x60) + 181 * (H2 ^ 0x60)
+                          + 22201 * (H1 ^ 0x60)) mod 48894
+
+   o  Entry A4 points to cache[idx2] (2nd-order Markov context).
+   o  Entry A5 points to cache[idx3] (3rd-order Markov context).
+   o  Entry A6 points to zeichen[H3].
+
+3.2.  Candidate Ranking (CalculateZeichen)
+
+   Three ranked prediction candidates (D0 = 1st, D2 = 2nd, D3 = 3rd)
+   are derived from A4 = (M2, S2) and A5 = (M3, S3):
+
+      If M3 == S3:
+         D0 = S3
+         D2 = S2
+         D3 = M2
+      Else:
+         D0 = S2
+         D2 = (S2 == M3) ? M2 : M3
+         D3 = (S2 == S3) ? M2 : S3
+
+4.  Variable-Length Prefix Bitstream Specification
+
+4.1.  Version 0 (Standard Mode, SuperPack == 0)
+
+   Each input symbol X is encoded using a Huffman-like prefix code:
+
+   +---------------+----------+----------------------------------------+
+
+   | Prefix Bits   | Payload  | Meaning                                |
+   +---------------+----------+----------------------------------------+
+
+   | 1             | -        | X == D0 (1st most probable symbol)     |
+   | 01            | nnnn (4) | X == zeichen[H3][1 + nnnn] (0..15)     |
+   | 001           | bbbbbbbb | Literal 8-bit byte X (or Escape)       |
+   | 0001          | -        | X == D2 (2nd most probable symbol)     |
+   | 0000          | -        | X == D3 (3rd most probable symbol)     |
+   +---------------+----------+----------------------------------------+
+
+4.2.  Special Escape Sequences in Prefix 001
+
+   Because symbols equal to D0 and D2 are normally encoded via prefixes
+   "1" and "0001" respectively, their appearance inside a "001" literal
+   frame acts as an unambiguous in-band control signal:
+
+   1. End-of-Buffer (EOB):
+      "001" followed by the 8-bit value of D0 signals the end of the
+      compressed stream.  Remaining bits in the final byte are ignored.
+
+   2. SuperPack Activation Escape:
+      "001" followed by the 8-bit value of D2 (evaluated at the first
+      symbol of a run of N >= 16 consecutive D0 matches) switches both
+      encoder and decoder to Version 1 (SuperPack = 1) and immediately
+      precedes the run-length encoding of N.
+      Note: A run of N >= 16 MAY only be initiated if D0 != D2 and at
+      least 31 bits remain in the output buffer.
+
+4.3.  Version 1 (SuperPack Mode, SuperPack == 1)
+
+   Once SuperPack == 1 is active, prefix "0000" is reassigned from D3 to
+   the SuperPack run-length lead-in (D3 is no longer directly
+   addressable via "0000" and falls back to short-code or literal):
+
+   +-----------------------+-------------------------------------------+
+
+   | Bit Sequence          | Run Length N of Consecutive D0 Matches    |
+   +-----------------------+-------------------------------------------+
+
+   | 1 .. 11111111         | N = 1 .. 8 (1 bit per match)              |
+   | 0000 + nnnn (0..13)   | N = 9 + nnnn (9 .. 22 matches)            |
+   | 0000 + 1110 + <rem>   | N = 23 + recursive encoding of (N - 23)   |
+   | 0000 + 1111 + <16bit> | N >= 47 (exact 16-bit big-endian count)   |
+   +-----------------------+-------------------------------------------+
+
+   A SuperPack run in Version 1 MAY only be initiated if at least 24
+   bits remain in the output buffer.
+
+5.  State Update Rules (Per Processed Symbol X)
+
+   In classic streaming mode, after each symbol X is encoded or
+   decoded, the state MUST be updated in the following order:
+
+   1. Short-Code Cache Update (UpdateZeichen):
+      Executed ONLY when X was encoded as a literal ("001" + X) and was
+      neither EOB nor SuperPack escape:
+         zeichen[H3][1 + zeichen[H3][0]] = X
+         zeichen[H3][0] = (zeichen[H3][0] + 1) & 0x0F
+
+   2. Markov Cache Update (UpdateCache):
+      For both A5 (3rd-order) and A4 (2nd-order):
+         If X == Slave:  Master = X
+         Else:           Slave  = X
+
+   3. History Shift (UpdateMarkov):
+      csave = (csave << 8) | X
+
+6.  Buffer Boundary and Trailing Bit Padding
+
+   If an output buffer has K < 11 bits remaining and the next symbol
+   requires more than K bits, the encoder writes the first K bits of the
+   prefix/payload until the buffer is full.  Because every valid symbol
+   requires a complete prefix and payload, the decoder naturally hits
+   end-of-buffer during bit extraction and discards the incomplete
+   trailing bits as implicit padding.

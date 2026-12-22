@@ -1,0 +1,369 @@
+Network Working Group                                        H. C. Hofmann
+Internet-Draft                                                     hchs.de
+Intended Status: Informational                               December 2026
+Expires: June 2027
+
+
+          AiOC: All-in-One Three-Stage Packet Compression
+            Orchestrating PIhC, UTFC, and LIC for Networks
+                        draft-hofmann-aioc-00
+
+Abstract
+
+   This document specifies All-in-One Packet Compression (AiOC), a
+   unified, zero-allocation compression architecture for packet-switched
+   and narrowband wireless networks.  AiOC orchestrates three distinct,
+   lossless compression stages: Protocol Independent Header Compression
+   (PIhC), Stateful 7-Bit Paged Unicode Transformation (UTFC), and
+   Language Interdependent Compression (LIC).  By combining consensus-
+   based header stripping, entropy-gated Unicode recoding, ACK-decoupled
+   adaptive Markov compression, and randomized anti-leak tail padding,
+   AiOC achieves high bandwidth efficiency across mixed network traffic
+   while mitigating packet-length side-channel vulnerabilities.
+
+Status of This Memo
+
+   This Internet-Draft is submitted in full conformance with the
+   provisions of BCP 78 and BCP 79.
+
+   Internet-Drafts are working documents of the Internet Engineering
+   Task Force (IETF).  Note that other groups may also distribute
+   working documents as Internet-Drafts.
+
+   Internet-Drafts are draft documents valid for a maximum of six months
+   and may be updated, replaced, or obsoleted by other documents at any
+   time.  It is inappropriate to use Internet-Drafts as reference
+   material or to cite them other than as "work in progress."
+
+Copyright Notice
+
+   Copyright (c) 2026 IETF Trust and the persons identified as the
+   document authors.  All rights reserved.  Reference implementation
+   licensed under GNU General Public License v2.0 (GPL-2.0).
+
+Table of Contents
+
+   1.  Introduction . . . . . . . . . . . . . . . . . . . . . . . . .  2
+   2.  Conventions and Terminology  . . . . . . . . . . . . . . . . .  3
+   3.  Three-Stage Pipeline Architecture  . . . . . . . . . . . . . .  3
+   4.  Composite Wire Format Specification  . . . . . . . . . . . . .  4
+       4.1.  Stage 1: PIhC Compressed Header Segment  . . . . . . . .  4
+       4.2.  Stage 2/3: Body Signaling (0x7F Bypass vs. UTFC/LIC) . .  5
+   5.  Compression Procedure (AiOC_Compress)  . . . . . . . . . . . .  6
+   6.  Decompression & Sync Procedure (AiOC_Decompress) . . . . . . .  7
+   7.  Reliability and State Synchronization (AiOC_StatusUpdate)  . .  7
+   8.  Security Considerations  . . . . . . . . . . . . . . . . . . .  8
+       8.1.  Intra-Packet Oracle Mitigation (CRIME/BREACH)  . . . . .  8
+       8.2.  Small-Frame & VoIP Side-Channel Protection . . . . . . .  8
+       8.3.  Entropy Layering & PRNG Length Obfuscation . . . . . . .  9
+   9.  Empirical Performance Evaluation . . . . . . . . . . . . . . .  9
+   10. IANA Considerations  . . . . . . . . . . . . . . . . . . . . . 10
+   11. Normative References . . . . . . . . . . . . . . . . . . . . . 10
+
+1.  Introduction
+
+   Modern IP networks carry highly heterogeneous traffic mixes ranging
+   from small interactive acknowledgment frames and real-time voice
+   packets to structured text (JSON, HTML, XML) and high-entropy
+   encrypted payloads (TLS, QUIC, SSH, WireGuard).  Single-paradigm
+   compressors perform poorly across this spectrum: header compressors
+   ignore application payloads, while general-purpose stream compressors
+   waste CPU cycles on encrypted traffic, expand small packets, and
+   break state synchronization upon packet loss.
+
+   AiOC solves this by partitioning each packet at the header-payload
+   boundary and routing the segments through three specialized engines:
+
+   1.  Protocol Independent Header Compression [PIHC] strips up to 100
+       bytes of L2/L3/L4 protocol headers via 64-entry byte-level flow
+       consensus without protocol-specific parsers.
+   2.  UTFC [UTFC] normalizes multi-byte UTF-8, UTF-16BE, and UTF-16LE
+       character streams into dense 7-bit paged single-octet sequences.
+   3.  Language Interdependent Compression [LIC] compresses the
+       normalized payload using a 2nd/3rd-order adaptive Markov model
+       with recursive SuperPack run-length encoding and Xoshiro128++
+       anti-leak padding.
+
+2.  Conventions and Terminology
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
+   "OPTIONAL" in this document are to be interpreted as described in
+   BCP 14 [RFC2119] [RFC8174] when, and only when, they appear in all
+   capitals, as shown here.
+
+   SCRATCH_SIZE:  Internal intermediate buffer size between UTFC and
+                  LIC stages (default: 10,000 octets).
+   BYPASS_MARKER: Reserved octet value 0x7F signaling an uncompressed
+                  body segment following the PIhC header.
+
+3.  Three-Stage Pipeline Architecture
+
+   An AiOC instance (AiOC_status_t) encapsulates one PIhC_status_t
+   ring buffer (6.4 KB), one LIC_status_t Markov state (~102 KB),
+   an intermediate scratch buffer, and per-stage telemetry counters.
+
+                    Incoming Raw Network Packet (N octets)
+                                     |
+                                     v
+                     [  Stage 1: PIhC Header Engine  ]
+                     [  Determines Header_Size (H)   ]
+                                     |
+                    +----------------+----------------+
+
+                    |                                 |
+                    v                                 v
+        Compressed Header (H' octets)       Remaining Body (N - H octets)
+
+                    |                                 |
+                    |                                 v
+                    |                  [  Size (<256 B) & Chi-Square ]
+                    |                  [     Entropy Pre-Filter      ]
+
+                    |                        |                |
+                    |                  Fail / Small         Pass
+
+                    |                        |                |
+                    |                        v                v
+                    |               [  0x7F Bypass   ] [Stage 2: UTFC]
+
+                    |               [  (Raw Copy)    ]        |
+                    |                        |                v
+                    |                        |         [Stage 3: LIC ]
+                    |                        |         [(+PRNG Pad)  ]
+                    |                        |                |
+                    +------------------------+----------------+
+                                     |
+                                     v
+                     Composite AiOC Wire Packet Output
+
+4. Composite Wire Format Specification
+
+   An AiOC wire packet consists of two concatenated variable-length
+   segments: the complete PIhC compressed header stream (H' octets)
+   followed immediately by the body segment (B' octets).
+
+    0                   1                   2                   3
+    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   | PIhC Byte 0   |  PIhC Descriptor Stream (0x01..0xFE + Data)   |
+   | (Lvl|BestIdx) |  terminated by 0xFF+trail_len or 0x00 (H' B)  |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   | Body Mode (1) |  Body Segment (UTFC / LIC / 0x7F Bypass) ...  |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+4.1.  Stage 1: Complete PIhC Compressed Header Stream
+
+   The first H' octets contain the complete PIhC-encoded header stream
+   as specified in [PIHC] Section 5:
+
+   o  Byte 0: Similarity tier (Lvl, 2 bits) and reference row index
+      (Best Index, 6 bits).
+   o  Bytes 1 .. H'-1: The sequence of PIhC Regular Descriptors
+      (0x01..0xFE) together with their associated non-consensus and
+      irregular literal bytes, terminated by either the End-of-Header
+      Fast-Path (0xFF + trail_len + trailing non-consensus bytes) or
+      the Early Termination descriptor (0x00).
+
+   Because PIhC is invoked via PIhC_sys_Compress(), the PIhC encoder
+   halts immediately once the H'-octet header stream is emitted and
+   returns both the compressed header length H' (NewHeaderSize) and the
+   exact original header boundary H (Headersize).  If N == H (header-
+   only packet, e.g., pure TCP ACK), no body segment follows (B' = 0).
+
+4.2.  Stage 2/3: Body Segment Variants (Offset H')
+
+   When N > H, the body segment begins immediately at octet offset H'
+   (right after the terminating PIhC header block).  The first octet
+   of the body segment (C[H']) multiplexes three mutually exclusive
+   body variants:
+
+   1. Uncompressed Body Bypass (C[H'] == 0x7F):
+      +---------------+-------------------------------------------+
+
+      |     0x7F      | Verbatim Original Body (N - H octets)     |
+      +---------------+-------------------------------------------+
+      Selected whenever payload size < 256 octets or the Chi-Square
+      entropy pre-filter detects uncompressible/encrypted data.
+      Because valid UTFC mode octets never emit 0x7F ([UTFC] Section
+      3.1), 0x7F unambiguously signals raw pass-through.
+
+   2. UTFC-Only Compressed Body ((C[H'] & 0x80) == 0x00, != 0x7F):
+      +---------------+-------------------------------------------+
+
+      | UTFC Mode (1) | [ExtPre] | Pre | UTFC Payload | Post      |
+      +---------------+-------------------------------------------+
+      Encoded per [UTFC] Section 3.3.  Indicates that UTFC normalized
+      the payload, but LIC fell back to pass-through because no further
+      size reduction was achievable ([LIC] Section 3).
+
+   3. UTFC + LIC Compressed Body ((C[H'] & 0x80) == 0x80):
+      +---------------+-------------------------------------------+
+
+      | 0x80|UTFCMode | [ExtPre] | Pre | Post | LIC Bitstream+Pad |
+      +---------------+-------------------------------------------+
+      Encoded per [LIC] Section 2.  Bit 7 (0x80) is set on the UTFC
+      mode octet, suffix bytes are relocated ahead of the bitstream, and
+      the TransferRapid Markov bitstream plus PRNG anti-leak padding
+      occupy the tail of the packet.4.  Composite Wire Format Specification
+
+      
+5. Compression Procedure (AiOC_Compress)
+
+   Given input E[0 .. N-1] and output buffer capacity max_speicher:
+
+   1.  Invoke PIhC_sys_Compress() on E[0 .. N-1] to produce the
+       compressed header of length H' in ausgabe[0 .. H'-1] and
+       obtain the original header boundary H.
+   2.  Let body_len = N - H.  If body_len == 0, return H'.
+   3.  Evaluate LIC_fast_can_be_compressed_Test(E + H, body_len)
+       (minimum length threshold >= 256 octets and Chi-Square uniformity
+       check):
+       a. If false: Verify H' + 1 + body_len <= max_speicher, write
+          0x7F to ausgabe[H'], copy E[H .. N-1] to
+          ausgabe[H'+1 .. H'+body_len], set
+          LIC_Status_Update_Pending = false, and return H' + 1 + body_len.
+       b. If true:
+          i.   Encode E[H .. N-1] via UtfC_Compress() into
+               Status->scratch, yielding utfc_len.
+          ii.  Encode Status->scratch[0 .. utfc_len-1] via
+               LIC_Compress() into ausgabe + H', yielding lic_len.
+          iii. Record Last_Metacode_Size = utfc_len, set
+               LIC_Status_Update_Pending = true, and return
+               H' + lic_len.
+
+6.  Decompression & Sync Procedure (AiOC_Decompress_and_Status_Update)
+
+   Given compressed packet C[0 .. M-1] and capacity max_speicher:
+
+   1.  Invoke PIhC_sys_Decompress() on C[0 .. M-1] to reconstruct the
+       original header of length H in ausgabe[0 .. H-1] and obtain
+       the compressed header boundary H'.
+   2.  Let body_in_len = M - H'.  If body_in_len > 0, inspect
+       C[H']:
+       a. If C[H'] == 0x7F: Copy body_in_len - 1 octets verbatim from
+          C[H'+1] to ausgabe[H].
+       b. Else if Buffer_Has_Lic_Compression(C + H', body_in_len) is
+          true (Bit 7 set):
+          i.   Decompress C[H' .. M-1] via LIC_Decompress() into
+               Status->scratch, yielding utfc_len.
+          ii.  Advance receiver LIC state via LIC_StatusUpdate() on
+               Status->scratch[0 .. utfc_len-1].
+          iii. Decompress Status->scratch[0 .. utfc_len-1] via
+               UtfC_Decompress() into ausgabe + H.
+       c. Else (UTFC-only body):
+          i.   Advance receiver LIC state via LIC_StatusUpdate() on
+               C[H' .. M-1] (maintaining strict state parity with
+               sender LIC_Compress() fallback behavior).
+          ii.  Decompress C[H' .. M-1] via UtfC_Decompress() into
+               ausgabe + H.
+   3.  Advance receiver PIhC state via PIhC_StatusUpdate() on the
+       reconstructed packet ausgabe[0 .. total_out-1] and return
+       total_out.
+
+7.  Reliability and State Synchronization (AiOC_StatusUpdate)
+
+   Because both PIhC ([PIHC] Section 8) and LIC ([LIC] Section 6)
+   maintain stateful history tables across packets, any unacknowledged
+   state mutation on a dropped packet would cause permanent decoder
+   desynchronization.
+
+   AiOC enforces ACK-coupled synchronization:
+
+   o  AiOC_Compress() leaves both PIhC_status and LIC_status in
+      their pre-packet states while caching the intermediate UTFC
+      representation in Status->scratch.
+   o  Upon receiving link-layer confirmation (ACK), the sender invokes
+      AiOC_StatusUpdate(), which commits PIhC_StatusUpdate() and--if
+      LIC_Status_Update_Pending is true--executes
+      LIC_StatusUpdate() over Status->scratch.
+   o  If a packet is lost, AiOC_StatusUpdate() MUST NOT be called,
+      preserving identical state across sender and receiver.
+
+8.  Security Considerations
+
+   AiOC is a lossless data compression stack and provides no
+   cryptographic confidentiality or message authentication.  When
+   deployed over untrusted networks, AiOC MUST be applied prior to
+   authenticated encryption (Compress-then-Encrypt using AEAD such as
+   ChaCha20-Poly1305 or AES-256-GCM).
+
+8.1.  Intra-Packet Oracle Mitigation (CRIME/BREACH)
+
+   Unlike stream compressors (DEFLATE/LZ77) that update dictionaries
+   within a single message, both PIhC and LIC operate on a frozen state
+   snapshot during AiOC_Compress().  State adaptation occurs strictly
+   after transmission via AiOC_StatusUpdate(), preventing single-packet
+   chosen-plaintext compression oracle attacks ([LIC] Section 7.1).
+
+8.2.  Small-Frame & VoIP Side-Channel Protection
+
+   Payloads smaller than 256 octets bypass UTFC and LIC via the 0x7F
+   fast-path.  Consequently, variable-bitrate VoIP audio frames and
+   short interactive control messages undergo zero content-dependent
+   length compression, preventing acoustic phoneme fingerprinting via
+   ciphertext lengths.
+
+8.3.  Entropy Layering & PRNG Length Obfuscation
+
+   Multi-stage transformation (PIhC consensus deltas -> UTFC codepage
+   recoding -> 102 KB LIC Markov state) makes packet lengths dependent
+   on the entire prior session history.  Furthermore, LIC appends 0 to 2
+   Xoshiro128++ pseudo-random octets after the in-band EOB marker ([LIC]
+   Section 5), eliminating odd/even length parity leaks and adding
+   stochastic jitter to compressed frame sizes.
+
+9.  Empirical Performance Evaluation
+
+   AiOC (libAiOC.so) was evaluated on 1,497,044 live network packets
+   (~1.47 GB total) captured across an active VPN tunnel (tap0) with
+   zero decompression errors:
+
+   Metric                              Download        Upload
+   -------------------------------------------------------------------
+   Total Packets Processed             1,207,762       289,282
+   Decompression Mismatches            0               0
+   Original Data Volume                1,404,534,941   62,627,531
+   Compressed Data Volume              1,339,196,069   45,203,670
+   1. PIhC Header Savings (Relative)   75.79 %         74.48 %
+   2. UTFC Savings on Matched Pkts     3.61 %          36.66 %
+   3. LIC Savings on Matched Pkts      60.75 %         25.88 %
+   Encrypted / Bypassed (0x7F) Pkts    1,144,805       210,202
+   Net Total Savings (Bytes / %)       65.34 MB        17.42 MB
+                                       (+4.65 %)       (+27.82 %)
+
+10.  IANA Considerations
+
+   This document has no IANA actions.
+
+11.  Normative References
+
+   [LIC]      Hofmann, H. C., "LIC: Language Interdependent Compression
+              for Packet Networks", draft-hofmann-lic-packets-01,
+              December 2026.
+
+   [PIHC]     Hofmann, H. C., "Protocol Independent Header Compression
+              (PIhC)", draft-pihc-spec-00, December 2026.
+
+   [RFC2119]  Bradner, S., "Key words for use in RFCs to Indicate
+              Requirement Levels", BCP 14, RFC 2119, March 1997.
+
+   [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC
+              2119 Key Words", BCP 14, RFC 8174, May 2017.
+
+   [UTFC]     Hofmann, H. C., "UTFC: Stateful 7-Bit Paged Unicode
+              Transformation and Binary Stream Framing Format",
+              RFC XXXX (Informational), December 2026.
+
+Author's Address
+
+   Hans Carlos Hofmann
+   Asslar
+   Germany
+   Email: carlos@hchs.de
+
+   
+      
+      

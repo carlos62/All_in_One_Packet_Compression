@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 390" width="460" height="390">
+  <style>
+    .box { fill: #f6f8fa; stroke: #0969da; stroke-width: 1.5; rx: 6; }
+    .crypto { fill: #ddf4ff; stroke: #0969da; stroke-width: 1.8; rx: 6; }
+    .title { font: bold 11px sans-serif; fill: #1f2328; }
+    .desc { font: 10px sans-serif; fill: #57606a; }
+    .arrow { stroke: #57606a; stroke-width: 1.5; fill: none; }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#57606a"/>
+    </marker>
+  </defs>
+
+  <text x="65" y="16" class="title">Klartext-Paket</text>
+  <line x1="100" y1="22" x2="100" y2="38" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="40" width="160" height="28" class="box"/>
+  <text x="100" y="58" text-anchor="middle" class="title">1. PIhC (Header)</text>
+  <text x="192" y="58" class="desc">Entfernt Header-Muster &amp; ACK-Signaturen</text>
+  <line x1="100" y1="68" x2="100" y2="86" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="88" width="160" height="28" class="box"/>
+  <text x="100" y="106" text-anchor="middle" class="title">2. Größen-Filter (&lt; 256 B)</text>
+  <text x="192" y="106" class="desc">Umgeht UTFC/LIC (VoIP-Schutz)</text>
+  <line x1="100" y1="116" x2="100" y2="134" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="136" width="160" height="28" class="box"/>
+  <text x="100" y="154" text-anchor="middle" class="title">3. Entropie-Vorfilter</text>
+  <text x="192" y="154" class="desc">0x7F-Bypass für verschlüsselte Daten</text>
+  <line x1="100" y1="164" x2="100" y2="182" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="184" width="160" height="28" class="box"/>
+  <text x="100" y="202" text-anchor="middle" class="title">4. UTFC (Unicode)</text>
+  <text x="192" y="202" class="desc">Normalisiert UTF-8/16-Mehrbyte-Folgen</text>
+  <line x1="100" y1="212" x2="100" y2="230" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="232" width="160" height="28" class="box"/>
+  <text x="100" y="250" text-anchor="middle" class="title">5. LIC (Markov)</text>
+  <text x="192" y="250" class="desc">Statisch im Paket (kein CRIME/BREACH)</text>
+  <line x1="100" y1="260" x2="100" y2="278" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="280" width="160" height="28" class="box"/>
+  <text x="100" y="298" text-anchor="middle" class="title">6. PRNG-Padding</text>
+  <text x="192" y="298" class="desc">Alignment + 50%-Jitter nach EOB</text>
+  <line x1="100" y1="308" x2="100" y2="326" class="arrow" marker-end="url(#arr)"/>
+
+  <rect x="20" y="328" width="160" height="30" class="crypto"/>
+  <text x="100" y="347" text-anchor="middle" class="title">Verschlüsselung (AEAD)</text>
+  <text x="192" y="347" class="desc">ChaCha20-Poly1305 / AES-GCM</text>
+</svg>
