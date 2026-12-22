@@ -1,0 +1,9 @@
+[submodule "utfc"]
+	path = utfc
+	url = https://github.com/carlos62/UTF-8-13-Statless-Compression.git
+[submodule "lic"]
+	path = lic
+	url = https://github.com/carlos62/Language-Independant-Compression.git
+[submodule "pihc"]
+	path = pihc
+	url = https://github.com/carlos62/Protocol_Independent_Header_Compression.git
