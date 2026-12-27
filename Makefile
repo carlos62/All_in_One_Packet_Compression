@@ -102,6 +102,7 @@ install: release
 	install -m 0644 pihc/pihc.h $(DESTDIR)$(INCDIR)/pihc/
 	install -m 0644 utfc/utfc.h $(DESTDIR)$(INCDIR)/utfc/
 	install -m 0644 lic/LIC.h $(DESTDIR)$(INCDIR)/lic/
+	install -m 0644 lic/prng.h $(DESTDIR)$(INCDIR)/lic/
 	install -d $(DESTDIR)$(LIBDIR64) $(DESTDIR)$(PREFIX)/bin
 	install -m 0755 build64/$(LIB_REAL) $(DESTDIR)$(LIBDIR64)/$(LIB_REAL)
 	ln -sf $(LIB_REAL) $(DESTDIR)$(LIBDIR64)/$(LIB_SONAME)
