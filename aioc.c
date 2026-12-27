@@ -159,11 +159,10 @@ int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, in
                 if (!do_utf) {
                     Status->Anzahl_No_Utf_Packets ++ ;
                 } else {
-                    Status->UtfC_Performance += result - (int)Body_Size ;
+                    Status->UtfC_Performance += result - body_anzahl ;
                     Status->Anzahl_UtfC_Compressed_Packets++ ;
                     Status->UtfC_Processed+=result ;
                 } ;
-                Status->UtfC_Performance += result - body_anzahl ;
                 Body_Size = result ;
             } ;
         } ;
