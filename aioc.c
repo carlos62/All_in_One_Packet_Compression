@@ -32,7 +32,7 @@
       
 
 
-int AiOC_Compress(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+static int sys_AiOC_Compress(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher, int mode) {
 /* 
  *  >0 Anzahl der Ergebnisbytes 
  *  <0 insufficient storage 
@@ -46,10 +46,10 @@ int AiOC_Compress(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p au
     int result = 0 ;
     size_t Body_Size = 0 ;
     size_t Headersize = 0 ;
-    if ((result = PIhC_sys_Compress(&Status->PIhC_status, eingabe, anzahl, ausgabe, max_speicher, &Headersize )) < 0) return result-100 ;
+    if ((result = mode) && ((result = PIhC_sys_Compress(&Status->PIhC_status, eingabe, anzahl, ausgabe, max_speicher, &Headersize )) < 0)) return result-100 ;
     Status->PIhC_Processed += Headersize ;
     Status->PIhC_Performance += (int)Headersize - result ;
-    Status->Anzahl_PIhC_Compressed_Packets ++ ;
+    Status->Anzahl_PIhC_Compressed_Packets += mode ;
     size_t NewHeaderSize = result ;
     if (Headersize > (size_t)anzahl) return -1 ;
     int body_anzahl = anzahl - (int)Headersize ;
@@ -78,7 +78,11 @@ int AiOC_Compress(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p au
                 Status->LIC_Processed += Body_Size ;
             } ;
             Body_Size = result ;
-            Status->LIC_Status_Update_Pending = true ;
+            if (!mode) {
+                LIC_StatusUpdate ( &Status->LIC_status, &Status->scratch[0], Status->Last_Metacode_Size) ; // nur bei mode 0 …… bei mode 1 extra nach ack 
+            } else {    
+                Status->LIC_Status_Update_Pending = true ;
+            } ;
         } else { // Hier machen wir uns zunutze das UtfC_Compress immer im Ersten Byte einen Wert Schreibt der < 0x7F ist 
             Status->Anzahl_Bypass_Packets++ ;
             Body_Size = body_anzahl + 1 ;
@@ -93,6 +97,10 @@ int AiOC_Compress(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p au
     return (int)(NewHeaderSize+Body_Size) ;
 } 
 
+int AiOC_Compress(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+    return sys_AiOC_Compress(Status, eingabe, anzahl, ausgabe, max_speicher,1) ;
+}
+
 void AiOC_StatusUpdate ( AiOC_status_p Status , uint8_p datensatz, int anzahl) {
     if (Status == NULL) return ;
     PIhC_StatusUpdate ( &Status->PIhC_status, datensatz, anzahl ) ;
@@ -104,7 +112,7 @@ void AiOC_StatusUpdate ( AiOC_status_p Status , uint8_p datensatz, int anzahl) {
 } 
 
 
-int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+static int sys_AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher, int mode) {
 /*
  *  Anzahl der Dekomprimierten Bytes 
  *  <0 insufficient storage 
@@ -116,11 +124,11 @@ int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, in
     int result ;
     size_t Body_Size = 0 ;
     Status->Anzahl_Compressed_Bytes +=  anzahl ;
-        size_t Headersize ;
-    if ((result = PIhC_sys_Decompress(&Status->PIhC_status, eingabe, anzahl, ausgabe, max_speicher, &Headersize )) < 0) return result-100 ;
+    size_t Headersize = 0 ;
+    if ((result = mode) && ((result = PIhC_sys_Decompress(&Status->PIhC_status, eingabe, anzahl, ausgabe, max_speicher, &Headersize )) < 0)) return result-100 ;
     Status->PIhC_Processed+=result ;
     Status->PIhC_Performance += result - (int)Headersize ;
-    Status->Anzahl_PIhC_Compressed_Packets ++ ;
+    Status->Anzahl_PIhC_Compressed_Packets += mode ;
     size_t NewHeaderSize = result ;
     if (Headersize > (size_t)anzahl) return -1 ;
     int body_anzahl = anzahl - (int)Headersize ;
@@ -140,7 +148,7 @@ int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, in
                 Status->Anzahl_LIC_Compressed_Packets ++ ;
                 Status->LIC_Processed += result ;
                 Body_Size = result ;
-                LIC_StatusUpdate ( &Status->LIC_status, &Status->scratch[0], Body_Size) ;
+                LIC_StatusUpdate ( &Status->LIC_status, &Status->scratch[0], Body_Size) ; // wird bei mode 0 und mode 1 gebraucht 
                 bool do_utf = Status->scratch[0] ;
                 if ((result = UtfC_Decompress( &Status->scratch[0], Body_Size, body_ausgabe, body_max_speicher)) < 0) return result-200 ;
                 if (!do_utf) {
@@ -153,7 +161,7 @@ int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, in
                 Body_Size = result ;
             } else {
                 Status->Anzahl_No_LIC_Packets++ ;
-                LIC_StatusUpdate ( &Status->LIC_status, eingabe+Headersize, body_anzahl) ;
+                LIC_StatusUpdate ( &Status->LIC_status, eingabe+Headersize, body_anzahl) ; // wird bei mode 0 und mode 1 gebraucht 
                 bool do_utf = Status->scratch[0] ;
                 if ((result = UtfC_Decompress( eingabe+Headersize, body_anzahl, body_ausgabe, body_max_speicher)) < 0) return result-400 ;
                 if (!do_utf) {
@@ -178,7 +186,18 @@ int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, in
     return (int)(NewHeaderSize+Body_Size) ;
 } 
 
+int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+    return sys_AiOC_Decompress_and_Status_Update(Status, eingabe, anzahl, ausgabe, max_speicher, 1) ;
+}
 
+
+int AiOC_Stream_Compress_and_Status_Update (AiOC_status_p Status , uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+    return sys_AiOC_Compress(Status, eingabe, anzahl, ausgabe, max_speicher,0) ;
+}
+
+int AiOC_Stream_Decompress_and_Status_Update (AiOC_status_p Status , uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+    return sys_AiOC_Decompress_and_Status_Update(Status, eingabe, anzahl, ausgabe, max_speicher, 0) ;
+}
 
 void AiOC_StatusReset  ( AiOC_status_p Status ) {
     if (Status == NULL) return;

@@ -85,9 +85,54 @@ int AiOC_Decompress_and_Status_Update(AiOC_status_p Status, uint8_cp eingabe, in
 void AiOC_StatusReset  ( AiOC_status_p Status ) ;
 
 
+int AiOC_Stream_Compress_and_Status_Update (AiOC_status_p Status , uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) ;
 
+int AiOC_Stream_Decompress_and_Status_Update (AiOC_status_p Status , uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) ;
+
+#define AiOC_MAXSTREAM_BLOCK 8415
+
+static inline int AiOC_read_stream_length ( uint8_p *buffer , int anzahl ) {
+     if (buffer == NULL) return -1 ;
+     if (*buffer ==NULL) return -2 ;
+     int data ;
+     if (anzahl < 1) return -3 ;
+     if ((data = *(*buffer)++) < 0xE0) return data ;
+     if (anzahl < 2) {
+          (*buffer)-- ;
+          return -4 ;
+     } ;
+     return 0xE0 + (int)*(*buffer)++ + ((data & 0x1F) << 8) ;
+}
+
+static inline bool AiOC_write_stream_length ( uint8_p *buffer , int len) {
+     if (buffer == NULL) return false ;
+     if (*buffer ==NULL) return false ;
+     if (len<0 || len > AiOC_MAXSTREAM_BLOCK) return false ;
+     if (len<0xE0) {
+          *(*buffer)++ = len ;
+     } else {
+          len -= 0xE0 ;
+          *(*buffer)++ = (uint8_t)(0xE0 | (len >> 8)) ;
+          *(*buffer)++ = (uint8_t)(len & 0xFF) ;
+     } 
+     return true ;
+} 
+     
+static inline bool AiOC_write_stream_length_backward ( uint8_p *buffer , int len) {
+     if (buffer == NULL) return false ;
+     if (*buffer ==NULL) return false ;
+     if (len<0 || len > AiOC_MAXSTREAM_BLOCK) return false ;
+     if (len<0xE0) {
+          *--(*buffer) = len ;
+     } else {
+          len -= 0xE0 ;
+          *--(*buffer) = (uint8_t)(len & 0xFF) ;
+          *--(*buffer) = (uint8_t)(0xE0 | (len >> 8)) ;
+     } 
+     return true ;
+} 
+    
 
 
 #endif // aioc_h
-
 
